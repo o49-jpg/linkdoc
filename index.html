@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Linkdoc</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=VT323&display=swap" rel="stylesheet" />
+  <style>
+    :root { --bg:#0000aa; --panel:#000088; --fg:#e8f4ff; --ph:#55ffff; --amber:#ffaa00; --dim:#9ec8ff; --line:#3a5cff; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font-family: "IBM Plex Mono", ui-monospace, monospace; }
+    body { min-height: 100%; background: linear-gradient(180deg, rgb(255 255 255 / .04), transparent 18%), var(--bg); }
+    body::after { content: ""; pointer-events: none; position: fixed; inset: 0; background: repeating-linear-gradient(to bottom, rgb(0 0 0 / .12) 0 1px, transparent 1px 3px); }
+    button { cursor: pointer; min-height: 44px; }
+    .wrap { display: flex; flex-direction: column; min-height: 100%; padding: 16px; }
+    header { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+    h1 { margin: 0; font-family: VT323, monospace; font-size: 48px; font-weight: 400; color: var(--ph); letter-spacing: .04em; line-height: 1; }
+    .sub, .meta { font-size: 12px; letter-spacing: .12em; }
+    .sub { color: var(--dim); margin-top: 6px; }
+    .meta { color: var(--amber); text-align: right; }
+    .meta p { margin: 0; }
+    .log { flex: 1; overflow: auto; padding: 16px 0; }
+    .log p { margin: 0 0 12px; max-width: 46rem; line-height: 1.5; }
+    .you { color: var(--amber); } .doc { color: var(--ph); } .sys { color: var(--dim); }
+    form.row, .models { display: flex; gap: 8px; flex-wrap: wrap; }
+    input { flex: 1; min-height: 48px; min-width: 0; border: 1px solid var(--line); background: var(--panel); color: var(--fg); font: inherit; padding: 0 12px; }
+    button.send { border: 1px solid var(--ph); background: transparent; color: var(--ph); font: inherit; letter-spacing: .12em; padding: 0 16px; }
+    button.arm { border: 1px solid var(--amber); background: var(--amber); color: var(--panel); font: inherit; letter-spacing: .12em; padding: 0 16px; }
+    button.chip { border: 1px solid var(--line); background: transparent; color: var(--dim); font: 12px/1 inherit; padding: 0 8px; }
+    button.chip.on { border-color: var(--amber); color: var(--amber); }
+    .boot { max-width: 36rem; margin: 48px auto 0; }
+    label { display: block; color: var(--amber); font-size: 12px; letter-spacing: .14em; margin: 28px 0 8px; }
+    .boot input { font-family: VT323, monospace; font-size: 32px; color: var(--ph); width: 100%; }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  </style>
+</head>
+<body>
+  <div class="wrap" id="app"></div>
+  <script>
+    const MODELS = ["openai/gpt-4o-mini", "google/gemini-2.0-flash-001", "anthropic/claude-3.5-haiku", "meta-llama/llama-3.1-8b-instruct"];
+    const SYSTEM = "You are Linkdoc, a terse terminal counselor. Speak in short plain sentences. No markdown, no bullets, no emoji. Ask one follow-up when it helps. Stay kind. Never claim to be a licensed doctor.";
+    const store = {
+      get: (k) => localStorage.getItem("linkdoc." + k) || "",
+      set: (k, v) => v ? localStorage.setItem("linkdoc." + k, v) : localStorage.removeItem("linkdoc." + k),
+    };
+    const state = {
+      name: store.get("name"),
+      key: store.get("key"),
+      model: store.get("model") || MODELS[0],
+      voice: store.get("voice") !== "off",
+      panel: "none",
+      lines: [],
+      history: [],
+      busy: false,
+    };
+    function bootLines() {
+      return [
+        ["sys", "LINKDOC \u2014 STATIC RELAY. THE KEY NEVER LEAVES THIS BROWSER."],
+        ["doc", "HELLO " + state.name + ". I AM LINKDOC. I AM HERE TO LISTEN."],
+        ["doc", "SAY WHAT IS ON YOUR MIND. TYPE .HELP FOR DOT COMMANDS."],
+        ["sys", state.key ? "RELAY IS ARMED." : "RELAY IS DARK. TYPE .KEY BEFORE YOU EXPECT A REAL ANSWER."],
+      ];
+    }
+    function speak(text) {
+      if (!state.voice || !window.speechSynthesis) return;
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 0.92; u.pitch = 0.7;
+      const male = speechSynthesis.getVoices().find((v) => /male|daniel|fred|alex|david/i.test(v.name));
+      if (male) u.voice = male;
+      speechSynthesis.speak(u);
+    }
+    function push(who, text) { state.lines.push([who, text]); draw(); }
+    async function ask(text) {
+      const next = state.history.concat([{ role: "user", content: text }]).slice(-20);
+      state.history = next;
+      state.busy = true; draw();
+      try {
+        const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + state.key,
+            "Content-Type": "application/json",
+            "HTTP-Referer": location.href,
+            "X-Title": "Linkdoc",
+          },
+          body: JSON.stringify({
+            model: state.model,
+            messages: [{ role: "system", content: SYSTEM }].concat(next),
+            max_tokens: 420,
+            temperature: 0.75,
+          }),
+        });
+        const raw = await res.text();
+        if (!res.ok) {
+          let detail = raw.slice(0, 220);
+          try { detail = (JSON.parse(raw).error && JSON.parse(raw).error.message) || detail; } catch (e) {}
+          throw new Error("relay " + res.status + ": " + detail);
+        }
+        const reply = (JSON.parse(raw).choices[0].message.content || "").trim();
+        if (!reply) throw new Error("relay returned an empty reply");
+        state.history.push({ role: "assistant", content: reply });
+        push("doc", reply);
+        speak(reply);
+      } catch (err) {
+        push("sys", String(err.message || err).toUpperCase());
+      } finally {
+        state.busy = false; draw();
+        const field = document.getElementById("line");
+        if (field) field.focus();
+      }
+    }
+    function dot(text) {
+      const parts = text.slice(1).trim().split(/\s+/);
+      const verb = (parts.shift() || "").toUpperCase();
+      const arg = parts.join(" ");
+      push("you", text);
+      if (verb === "HELP" || verb === "?") return push("sys", ".KEY  .MODEL <id>  .VOICE ON|OFF  .CLEAR  .NAME");
+      if (verb === "KEY") { state.panel = "key"; return draw(); }
+      if (verb === "MODEL") {
+        if (!arg) return push("sys", "MODEL IS " + state.model.toUpperCase());
+        state.model = arg; store.set("model", arg); return push("sys", "MODEL SET TO " + arg.toUpperCase());
+      }
+      if (verb === "VOICE") {
+        state.voice = arg.toUpperCase() !== "OFF";
+        store.set("voice", state.voice ? "on" : "off");
+        if (!state.voice && window.speechSynthesis) speechSynthesis.cancel();
+        return push("sys", state.voice ? "VOICE ON" : "VOICE OFF");
+      }
+      if (verb === "CLEAR") { state.history = []; state.lines = bootLines(); return draw(); }
+      if (verb === "NAME") { state.name = ""; return draw(); }
+      push("sys", "UNKNOWN DOT COMMAND. TYPE .HELP");
+    }
+    function send(raw) {
+      const text = raw.trim();
+      if (!text || state.busy) return;
+      if (text.startsWith(".")) return dot(text);
+      push("you", text);
+      if (!state.key) return push("sys", "RELAY NOT ARMED. TYPE .KEY AND PASTE AN OPENROUTER KEY.");
+      ask(text);
+    }
+    function header() {
+      const status = !state.key ? "RELAY DARK" : state.busy ? "RELAY BUSY" : "RELAY LIVE";
+      return '<header><div><h1>LINKDOC</h1><p class="sub">OPENROUTER RELAY</p></div><div class="meta"><p>' + status + '</p><p class="sub">' + state.model + '</p></div></header>';
+    }
+    function draw() {
+      const app = document.getElementById("app");
+      if (!state.name) {
+        app.innerHTML = header() + '<section class="boot"><p class="sub">STATIC PAGE. NO SERVER. THE KEY STAYS HERE.</p><label for="nm">PLEASE ENTER YOUR NAME</label><form class="row" id="boot"><input id="nm" maxlength="24" /><button class="arm" type="submit">ENTER</button></form></section>';
+        document.getElementById("boot").onsubmit = (e) => {
+          e.preventDefault();
+          state.name = (document.getElementById("nm").value.trim() || "FRIEND").slice(0, 24);
+          store.set("name", state.name);
+          state.lines = bootLines();
+          draw();
+          speak("HELLO " + state.name + ". I AM LINKDOC.");
+        };
+        return;
+      }
+      const log = state.lines.map(([who, text]) => '<p><span class="' + who + '">' + (who === "you" ? ">" : who === "sys" ? "!" : ":") + " </span>" + escapeHtml(text) + "</p>").join("");
+      const bar = state.panel === "key"
+        ? '<form class="row" id="keyform"><label class="sr" for="key">key</label><input id="key" type="password" autocomplete="off" placeholder="sk-or-..." /><button class="arm" type="submit">ARM</button></form>'
+        : '<form class="row" id="chat"><label class="sr" for="line">message</label><input id="line" placeholder="' + (state.key ? "talk freely, or type .help" : "type .key to arm the relay") + '" /><button class="send" type="submit">SEND</button></form>';
+      const chips = MODELS.map((m) => '<button type="button" class="chip' + (m === state.model ? " on" : "") + '" data-model="' + m + '">' + m.split("/").pop() + "</button>").join("")
+        + '<button type="button" class="chip" id="voice">' + (state.voice ? "VOICE ON" : "VOICE OFF") + "</button>";
+      app.innerHTML = header() + '<div class="log" id="log">' + log + (state.busy ? '<p class="doc">THINKING_</p>' : "") + "</div>" + bar + '<div class="models">' + chips + "</div>";
+      const logEl = document.getElementById("log");
+      logEl.scrollTop = logEl.scrollHeight;
+      if (state.panel === "key") {
+        document.getElementById("keyform").onsubmit = (e) => {
+          e.preventDefault();
+          state.key = document.getElementById("key").value.trim();
+          store.set("key", state.key);
+          state.panel = "none";
+          push("sys", state.key ? "RELAY ARMED." : "RELAY DISARMED.");
+        };
+      } else {
+        const chat = document.getElementById("chat");
+        chat.onsubmit = (e) => { e.preventDefault(); const v = document.getElementById("line").value; document.getElementById("line").value = ""; send(v); };
+        document.getElementById("line").focus();
+      }
+      app.querySelectorAll("[data-model]").forEach((btn) => {
+        btn.onclick = () => { state.model = btn.dataset.model; store.set("model", state.model); draw(); };
+      });
+      document.getElementById("voice").onclick = () => {
+        state.voice = !state.voice; store.set("voice", state.voice ? "on" : "off");
+        if (!state.voice && window.speechSynthesis) speechSynthesis.cancel();
+        draw();
+      };
+    }
+    function escapeHtml(s) {
+      const names = { "&": "amp", "<": "lt", ">": "gt", '"': "quot" };
+      return s.replace(/[&<>"]/g, (c) => "&" + names[c] + ";");
+    }
+    if (state.name) state.lines = bootLines();
+    draw();
+  </script>
+</body>
+</html>
